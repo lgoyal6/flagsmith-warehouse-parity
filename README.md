@@ -22,6 +22,8 @@ The command creates a disposable Docker project, starts self-hosted Flagsmith, c
 
 The included suite intentionally returns **1** on the pinned releases. Its malformed-event case is a regression fixture.
 
+Run the verdict tests without Docker using `uv run --with flagsmith==6.6.0 python -m unittest -v`.
+
 ## Verified result
 
 | Fixture | PostgreSQL | ClickHouse | Verdict |
