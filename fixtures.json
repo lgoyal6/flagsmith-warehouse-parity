@@ -1,0 +1,17 @@
+[
+  {
+    "name": "clean",
+    "observations": {"control": [80], "treatment": [60]},
+    "expected_means_ms": {"control": 80, "treatment": 60}
+  },
+  {
+    "name": "before_exposure",
+    "before_exposure": {"treatment": [180]},
+    "observations": {"control": [80], "treatment": [60]},
+    "expected_means_ms": {"control": 80, "treatment": 60}
+  },
+  {
+    "name": "invalid_sample",
+    "observations": {"control": [80], "treatment": [60, "NaN"]}
+  }
+]

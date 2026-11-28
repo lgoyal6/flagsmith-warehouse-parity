@@ -1,0 +1,79 @@
+x-flagsmith: &flagsmith
+  image: docker.flagsmith.com/flagsmith/flagsmith:2.295.2
+  environment:
+    DATABASE_URL: postgresql://postgres:local-parity@postgres:5432/flagsmith
+    DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1'
+    DJANGO_SECRET_KEY: 'warehouse-parity-local-only'
+    WAREHOUSE_CREDENTIALS_SECRET: 'warehouse-parity-local-only'
+    ENVIRONMENT: production
+    EXPERIMENTATION_ENABLED: 'true'
+    TASK_RUN_METHOD: TASK_PROCESSOR
+    USE_POSTGRES_FOR_ANALYTICS: 'true'
+
+services:
+  postgres:
+    image: postgres:15.5-alpine
+    environment:
+      POSTGRES_PASSWORD: local-parity
+      POSTGRES_DB: flagsmith
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres -d flagsmith]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  migrate:
+    <<: *flagsmith
+    command: migrate
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  flagsmith:
+    <<: *flagsmith
+    command: serve
+    ports:
+      - '127.0.0.1::8000'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  tasks:
+    <<: *flagsmith
+    command: run-task-processor
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8.24.21
+    environment:
+      CLICKHOUSE_USER: parity
+      CLICKHOUSE_PASSWORD: local-parity
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+    volumes:
+      - ./clickhouse.sql:/docker-entrypoint-initdb.d/events.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, "clickhouse-client --user parity --password local-parity --query 'SELECT 1 FROM flagsmith_exp.events LIMIT 0'"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  ingestion:
+    image: flagsmith/events-ingestion-api:0.6.0
+    environment:
+      DATABASE_URL: postgresql://postgres:local-parity@postgres:5432/flagsmith
+      SINK: clickhouse
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: parity
+      CLICKHOUSE_PASSWORD: local-parity
+      SINK_FLUSH_INTERVAL_MS: '250'
+    ports:
+      - '127.0.0.1::8080'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
