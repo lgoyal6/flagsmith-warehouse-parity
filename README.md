@@ -1,10 +1,62 @@
 # Flagsmith Warehouse Parity
 
-A repeatable check for teams changing the warehouse behind a Flagsmith experiment. Replay the same synthetic observations through both supported SDK event paths, check the records that land, and compare the public results API response before accepting the migration.
+A read-only migration check for an existing self-hosted Flagsmith experiment. Compare PostgreSQL and ClickHouse over the same experiment window and learn whether a discrepancy starts in the warehouse rows or in Flagsmith's metric calculation.
 
 Built for **Toggle Wars Track 03**, Build on Open Source Flagsmith.
 
-## Run the replay
+## Check an existing experiment
+
+The command supports self-hosted Flagsmith 2.295.2 and a PostgreSQL/ClickHouse pair with the Flagsmith events schema. Backfill the candidate warehouse before running the check. Use read-only credentials scoped to the relevant experiment events table on each warehouse. Supply credentials through the environment:
+
+- `FLAGSMITH_ADMIN_API_KEY` or `FLAGSMITH_TOKEN` for access to the experiment and its metrics.
+- `PARITY_POSTGRES_DSN` for the PostgreSQL connection.
+- `PARITY_CLICKHOUSE_DSN` for the ClickHouse HTTP(S) connection. Its read-only user must permit the query settings Flagsmith uses, for example a user with `readonly=2` and a table-scoped `SELECT` grant.
+
+With [Docker](https://docs.docker.com/compose/install/) and [uv](https://docs.astral.sh/uv/getting-started/installation/) installed:
+
+```sh
+uv run --script compare.py \
+  --flagsmith-url https://staging.example.com \
+  --environment "$FLAGSMITH_ENVIRONMENT" \
+  --experiment 42 \
+  --until 2026-11-28T20:00:00Z \
+  --report parity-report.json
+```
+
+`--environment` is the Flagsmith environment SDK key stored on the events. Both warehouses must contain events for that same key. The default table is `flagsmith_exp.events` on each side. For the bundled PostgreSQL warehouse, pass `--postgres-table public.experimentation_sdkexperimentationevent`. The optional `--until` fixes the exclusive cutoff for repeated checks. Without it, the check uses experiment completion time or the latest elapsed second for a running experiment. It reads at most 100,000 matching rows per warehouse by default and refuses to certify a truncated comparison. Narrow the window or set `--max-events` explicitly if needed.
+
+| Exit | Meaning |
+|---:|---|
+| 0 | **PASS**. The events and metric aggregates match in this window. |
+| 1 | **HOLD**. The event data or metric aggregates differ. |
+| 2 | **INCONCLUSIVE**. The check could not certify the comparison. |
+
+The tool issues GET requests to Flagsmith and SELECT queries to both warehouses. It generates SQL from the pinned Flagsmith release in a network-disabled container. It compares exposure rows and metric rows for exposed identities, including duplicate rows, then compares the per-arm sample count, sum, and sum of squares Flagsmith uses for inference. Aggregate comparisons allow a relative or absolute tolerance of `1e-9`. A HOLD lists missing or extra rows by event type, or names the arm, metric, and changed aggregate. Its next action includes the same cutoff for the follow-up check. Credentials and individual identities stay out of the report. Run on a settled, backfilled window to avoid late-arriving events changing it mid-check.
+
+The event comparison uses the exact window boundaries. The aggregate query retains each provider's native Flagsmith binding, including ClickHouse's whole-second timestamp precision. A calculation discrepancy can therefore come from how a provider applies the window as well as how it aggregates metric values. PASS covers the checked rows and statistics, with evidence required for at least two analyzed arms and any currently allocated arms.
+
+To exercise the migration workflow with an isolated, already-running staging experiment, run `uv run --script verify_migration.py`. The verifier repairs an intentionally incomplete backfill and then removes a deliberately malformed staging sample. It reruns the exact same comparison window after each repair and expects PASS. It also checks that experiment metadata, persisted results, and warehouse configuration are unchanged by the comparison.
+
+## Use GMI Cloud as an experiment workload
+
+With `GMI_API_KEY` set in the environment and inference available on that account, run:
+
+```sh
+uv run --script verify_migration.py --gmi --evidence gmi-report.json
+```
+
+The staging experiment uses Flagsmith to assign synthetic identities to Gemma 4 26B or Qwen3.8 Flash. It sends the same six public, synthetic billing questions to both models, alternates request order, records end-to-end response time and exact-answer correctness, and limits each completion to 128 tokens. The verifier compares the results after an incomplete and then complete warehouse backfill. It also confirms the resulting aggregates with the Flagsmith results API. The 12-request run verifies telemetry migration and reports descriptive observations. It is too small to choose a model for production.
+
+### Verified live GMI run
+
+| Model | Exact answers | Mean end-to-end latency |
+|---|---:|---:|
+| Gemma 4 26B | 6 / 6 | 599.7 ms |
+| Qwen3.8 Flash | 6 / 6 | 2,103.1 ms |
+
+The audit returned HOLD when ClickHouse was missing one inference latency row. Filling that row returned PASS on the same window, with all 36 exposure, latency, and correctness events matching. Both metric aggregates were also verified against the Flagsmith results API on the PostgreSQL source. These observations are from one small staging run. See [GMI Cloud inference setup](https://www.gmicloud.ai/en/developers).
+
+## Reproduce through SDK ingestion
 
 Install [Docker with Compose](https://docs.docker.com/compose/install/) and [uv](https://docs.astral.sh/uv/getting-started/installation/), then run:
 
@@ -22,7 +74,12 @@ The command creates a disposable Docker project, starts self-hosted Flagsmith, c
 
 The included suite intentionally returns **1** on the pinned releases. Its malformed-event case is a regression fixture.
 
-Run the verdict tests without Docker using `uv run --with flagsmith==6.6.0 python -m unittest -v`.
+Run all verdict tests without Docker:
+
+```sh
+uv run --with flagsmith==6.6.0 --with clickhouse-connect==1.11.0 \
+  --with 'psycopg[binary]==3.3.9' --with 'openai>=2,<3' python -m unittest -v
+```
 
 ## Verified result
 
