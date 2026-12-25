@@ -219,7 +219,7 @@ class Lab:
         return {"status": reason, "api_payload": None} if reason else None
 
 
-def initialise(base, events_url):
+def create_admin(base):
     password = token_urlsafe(24)
     params = {
         "email": "parity@example.invalid",
@@ -229,7 +229,11 @@ def initialise(base, events_url):
         "last_name": "Lab",
         "superuser": True,
     }
-    token = request(base, "/api/v1/auth/users/", body=params)["key"]
+    return request(base, "/api/v1/auth/users/", body=params)["key"]
+
+
+def initialise(base, events_url, token=None):
+    token = token or create_admin(base)
 
     def admin(path, body=None, method=None):
         return request(base, path, token=token, body=body, method=method)
@@ -273,7 +277,19 @@ def initialise(base, events_url):
     return admin, project, warehouses
 
 
-def create_experiments(admin, project, warehouses, feature_name):
+def create_experiments(
+    admin,
+    project,
+    warehouses,
+    feature_name,
+    *,
+    experiment_metrics=None,
+    hypothesis="The treatment reduces mean checkout latency.",
+):
+    if experiment_metrics is None:
+        experiment_metrics = [
+            (f"Checkout latency: {feature_name}", EVENT, "mean", "down")
+        ]
     feature = admin(
         f"/api/v1/projects/{project}/features/",
         {
@@ -295,23 +311,33 @@ def create_experiments(admin, project, warehouses, feature_name):
     experiments = {}
     for provider, (env, _) in warehouses.items():
         path = f"/api/v1/environments/{env}"
-        metric = admin(
-            f"{path}/experiment-metrics/",
-            {
-                "name": f"Checkout latency: {feature_name}",
-                "aggregation": "mean",
-                "direction": "down",
-                "definition": {"version": 1, "event": EVENT},
-            },
-        )["id"]
+        metrics = []
+        for name, event, aggregation, direction in experiment_metrics:
+            metric = admin(
+                f"{path}/experiment-metrics/",
+                {
+                    "name": name,
+                    "aggregation": aggregation,
+                    "direction": direction,
+                    "definition": {"version": 1, "event": event},
+                },
+            )["id"]
+            metrics.append(
+                {
+                    "metric": metric,
+                    "expected_direction": "decrease"
+                    if direction == "down"
+                    else "increase",
+                }
+            )
         # Metrics are scoped to environments. Each case gets a fresh feature.
         experiment = admin(
             f"{path}/experiments/",
             {
                 "feature": feature,
                 "name": feature_name,
-                "hypothesis": "The treatment reduces mean checkout latency.",
-                "metrics": [{"metric": metric, "expected_direction": "decrease"}],
+                "hypothesis": hypothesis,
+                "metrics": metrics,
                 "experiment_rollout": {
                     "enabled": True,
                     "rollout_percentage": 100,
